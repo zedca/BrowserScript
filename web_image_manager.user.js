@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Web Image Manager
-// @version      1.0.8
+// @version      1.0.9
 // @description  稳定版图片/视频/SVG控制
 // @author       You
 // @match        *://*/*
@@ -58,81 +58,122 @@
   /* ---------------- Root State ---------------- */
 
   function applyRootMode() {
-    const html = document.documentElement;
+    applyRootModeToDocument(document);
+
+    // 同源 iframe 内部也要应用同样的状态和样式
+    document.querySelectorAll("iframe").forEach((frame) => {
+      let frameDoc;
+
+      try {
+        frameDoc = frame.contentDocument;
+      } catch (e) {
+        return; // 跨域 iframe 无法访问
+      }
+
+      if (frameDoc && frameDoc.documentElement) {
+        applyRootModeToDocument(frameDoc);
+      }
+
+      if (!frame.__imgToggleBound) {
+        frame.__imgToggleBound = true;
+
+        frame.addEventListener("load", () => {
+          try {
+            if (frame.contentDocument && frame.contentDocument.documentElement) {
+              applyRootModeToDocument(frame.contentDocument);
+            }
+          } catch (e) {
+            /* 跨域 */
+          }
+        });
+      }
+    });
+  }
+
+  function applyRootModeToDocument(doc) {
+    const html = doc.documentElement;
+
+    if (!html) return;
 
     html.setAttribute("img-toggle", mode);
 
     html.setAttribute("img-video", videoEnabled ? "on" : "off");
 
     html.setAttribute("img-svg", svgEnabled ? "on" : "off");
+
+    injectStyle(doc);
   }
 
   /* ---------------- Style ---------------- */
 
-  function injectStyle() {
-    if (document.getElementById("__imgToggleStyle")) return;
+  const styleText = `
+    /* =========================
+       HIDDEN MODE
+    ========================= */
 
-    const style = document.createElement("style");
+    /* 用多个 ID 提升优先级，压过站点自身带 !important 的高权重规则 */
+
+    html[img-toggle="hidden"] body img:not(#__imgToggleA#__imgToggleB#__imgToggleC#__imgToggleD#__imgToggleE),
+    html[img-toggle="hidden"] body picture:not(#__imgToggleA#__imgToggleB#__imgToggleC#__imgToggleD#__imgToggleE),
+    html[img-toggle="hidden"] body source:not(#__imgToggleA#__imgToggleB#__imgToggleC#__imgToggleD#__imgToggleE) {
+      display: none !important;
+    }
+
+    /* background-image：所有元素及其伪元素都隐藏，不依赖 class/style 命名 */
+
+    html[img-toggle="hidden"],
+    html[img-toggle="hidden"] body,
+    html[img-toggle="hidden"] body *:not(#__imgToggleA#__imgToggleB#__imgToggleC#__imgToggleD#__imgToggleE),
+    html[img-toggle="hidden"]::before,
+    html[img-toggle="hidden"]::after,
+    html[img-toggle="hidden"] body::before,
+    html[img-toggle="hidden"] body::after,
+    html[img-toggle="hidden"] body *:not(#__imgToggleA#__imgToggleB#__imgToggleC#__imgToggleD#__imgToggleE)::before,
+    html[img-toggle="hidden"] body *:not(#__imgToggleA#__imgToggleB#__imgToggleC#__imgToggleD#__imgToggleE)::after {
+      background-image: none !important;
+    }
+
+    /* SVG */
+
+    html[img-svg="off"] svg {
+      visibility: hidden !important;
+    }
+
+    html[img-svg="off"] img[src$=".svg"] {
+      display: none !important;
+    }
+
+    html[img-svg="off"] object[data$=".svg"] {
+      display: none !important;
+    }
+
+    html[img-svg="off"] embed[src$=".svg"] {
+      display: none !important;
+    }
+
+    /* Video */
+
+    html[img-toggle="hidden"][img-video="off"] video {
+      display: none !important;
+    }
+
+    html[img-toggle="hidden"][img-video="off"] iframe[src*="youtube"],
+    html[img-toggle="hidden"][img-video="off"] iframe[src*="bilibili"],
+    html[img-toggle="hidden"][img-video="off"] iframe[src*="vimeo"] {
+      display: none !important;
+    }
+  `;
+
+  function injectStyle(doc = document) {
+    if (doc.getElementById("__imgToggleStyle")) return;
+
+    const style = doc.createElement("style");
 
     style.id = "__imgToggleStyle";
 
-    style.innerHTML = `
-      /* =========================
-         HIDE MODE
-      ========================= */
+    style.textContent = styleText;
 
-      html[img-toggle="hidden"] img {
-        display: none !important;
-      }
-
-      html[img-toggle="hidden"] picture {
-        display: none !important;
-      }
-
-      html[img-toggle="hidden"] source {
-        display: none !important;
-      }
-
-      /* background-image */
-
-      html[img-toggle="hidden"] [style*="background"],
-      html[img-toggle="hidden"] [class*="bg"],
-      html[img-toggle="hidden"] [class*="cover"] {
-        background-image: none !important;
-      }
-
-      /* SVG */
-
-      html[img-svg="off"] svg {
-        visibility: hidden !important;
-      }
-
-      html[img-svg="off"] img[src$=".svg"] {
-        display: none !important;
-      }
-
-      html[img-svg="off"] object[data$=".svg"] {
-        display: none !important;
-      }
-
-      html[img-svg="off"] embed[src$=".svg"] {
-        display: none !important;
-      }
-
-      /* Video */
-
-      html[img-toggle="hidden"][img-video="off"] video {
-        display: none !important;
-      }
-
-      html[img-toggle="hidden"][img-video="off"] iframe[src*="youtube"],
-      html[img-toggle="hidden"][img-video="off"] iframe[src*="bilibili"],
-      html[img-toggle="hidden"][img-video="off"] iframe[src*="vimeo"] {
-        display: none !important;
-      }
-    `;
-
-    document.head.appendChild(style);
+    (doc.head || doc.documentElement).appendChild(style);
   }
 
   /* ---------------- 懒加载修复 ---------------- */
@@ -175,6 +216,8 @@
 
       requestAnimationFrame(() => {
         fixLazyImages();
+
+        applyRootMode();
 
         layoutButton();
 
@@ -341,7 +384,7 @@
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.0.8";
+  const FALLBACK_VERSION = "1.0.9";
 
   function localVersion() {
     try {
