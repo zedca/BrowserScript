@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Web Image Manager
-// @version      1.0.7
+// @version      1.0.8
 // @description  稳定版图片/视频/SVG控制
 // @author       You
 // @match        *://*/*
@@ -16,8 +16,8 @@
 // @connect      cdn.jsdelivr.net
 // @connect      purge.jsdelivr.net
 // @namespace    https://github.com/zedca/BrowserScript/
-// @downloadURL  https://github.com/zedca/BrowserScript/raw/main/web_image_manager.js
-// @updateURL    https://github.com/zedca/BrowserScript/raw/main/web_image_manager.js
+// @downloadURL  https://github.com/zedca/BrowserScript/raw/main/web_image_manager.user.js
+// @updateURL    https://github.com/zedca/BrowserScript/raw/main/web_image_manager.user.js
 // ==/UserScript==
 
 (function () {
@@ -326,22 +326,22 @@
 
   // 和脚本头部的 @updateURL 保持一致
   const SCRIPT_PAGE =
-    "https://github.com/zedca/BrowserScript/raw/main/web_image_manager.js";
+    "https://github.com/zedca/BrowserScript/raw/main/web_image_manager.user.js";
 
   const JSDELIVR_SCRIPT =
-    "https://cdn.jsdelivr.net/gh/zedca/BrowserScript@main/web_image_manager.js";
+    "https://cdn.jsdelivr.net/gh/zedca/BrowserScript@main/web_image_manager.user.js";
   const PURGE_URL =
-    "https://purge.jsdelivr.net/gh/zedca/BrowserScript@main/web_image_manager.js";
+    "https://purge.jsdelivr.net/gh/zedca/BrowserScript@main/web_image_manager.user.js";
 
   // 取新版本用：GitHub raw 更新最及时，jsDelivr 当备用线路（分支内容会缓存一段时间）
   const SCRIPT_SOURCES = [
-    "https://raw.githubusercontent.com/zedca/BrowserScript/main/web_image_manager.js",
+    "https://raw.githubusercontent.com/zedca/BrowserScript/main/web_image_manager.user.js",
     SCRIPT_PAGE,
     JSDELIVR_SCRIPT,
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.0.7";
+  const FALLBACK_VERSION = "1.0.8";
 
   function localVersion() {
     try {
