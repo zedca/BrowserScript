@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         SeedHub Pan Link
-// @version      1.3.0
+// @version      1.5.1
 // @description  把转存页二维码里的网盘链接解析成可直接点击的按钮（支持多站点扩展）
 // @author       You
 // @match        *://www.seedhub.cc/link_start/*
@@ -50,6 +50,14 @@
   const STATUS_ID = "seedhub-pan-link-status";
 
   const LIST_STATUS_CLASS = "seedhub-pan-list-status";
+
+  const LIST_TOOLS_CLASS = "seedhub-pan-item-tools";
+
+  const LIST_BATCH_BAR_ID = "seedhub-pan-batch-bar";
+
+  const LIST_BATCH_BTN_ID = "seedhub-pan-batch-btn";
+
+  const LIST_BATCH_SIZE = 5;
 
   const DEFAULT_LABEL = "🔗 直接打开网盘链接";
 
@@ -236,6 +244,8 @@
   }
 
   const STATUS_TEXT = {
+    idle: { text: "— 未检测", color: "#666", bg: "rgba(0,0,0,.06)" },
+    queued: { text: "⏳ 排队中", color: "#555", bg: "rgba(0,0,0,.08)" },
     checking: { text: "⏳ 检测中…", color: "#666", bg: "rgba(0,0,0,.08)" },
     valid: { text: "✅ 链接有效", color: "#1a7f37", bg: "rgba(26,127,55,.12)" },
     invalid: { text: "❌ 链接已失效", color: "#c62828", bg: "rgba(198,40,40,.12)" },
@@ -265,7 +275,7 @@
     el.textContent = conf.text;
     el.style.color = conf.color;
     el.style.background = conf.bg;
-    if (message) el.title = message;
+    el.title = message || "";
   }
 
   async function verifyLink(url, statusEl) {
@@ -354,6 +364,7 @@
   function buildListStatus() {
     const span = document.createElement("span");
     span.className = LIST_STATUS_CLASS;
+    span.dataset.state = "checking";
     span.style.cssText = [
       "display:inline-block",
       "margin-left:8px",
@@ -413,6 +424,7 @@
       result = { state: "unknown", message: `解析链接失败：${e.message}` };
     }
     if (job.statusEl.isConnected) {
+      job.statusEl.dataset.state = result.state;
       setStatus(job.statusEl, result.state, result.message);
     }
     return result;
@@ -422,7 +434,69 @@
 
   const listQueue = [];
 
+  const listItems = [];
+
   let listQueueRunning = false;
+
+  let listBatchBtn = null;
+
+  let autoBatchStarted = false;
+
+  function isItemVisible(item) {
+    const li = item.statusEl.closest("li");
+    return !!li && li.offsetParent !== null;
+  }
+
+  function updateBatchButton() {
+    if (!listBatchBtn || !listBatchBtn.isConnected) return;
+
+    const remaining = listItems.filter(
+      (item) => item.statusEl.dataset.state === "idle" && isItemVisible(item),
+    ).length;
+
+    if (remaining <= 0) {
+      listBatchBtn.textContent = "已全部检测";
+      listBatchBtn.disabled = true;
+      listBatchBtn.style.opacity = "0.5";
+      listBatchBtn.style.cursor = "default";
+    } else {
+      listBatchBtn.textContent = `检测更多（剩余 ${remaining}）`;
+      listBatchBtn.disabled = false;
+      listBatchBtn.style.opacity = "1";
+      listBatchBtn.style.cursor = "pointer";
+    }
+  }
+
+  function queueItem(item, { priority = false, force = false } = {}) {
+    const state = item.statusEl.dataset.state;
+    if (state === "queued" || state === "checking") return false;
+
+    if (force && item.panId) {
+      delete listCache[item.panId];
+      saveStatusCache(listCache);
+    }
+
+    item.statusEl.dataset.state = "queued";
+    setStatus(item.statusEl, "queued");
+    if (priority) listQueue.unshift(item);
+    else listQueue.push(item);
+
+    updateBatchButton();
+    processListQueue();
+    return true;
+  }
+
+  function enqueueNextBatch() {
+    const targets = listItems
+      .filter(
+        (item) => item.statusEl.dataset.state === "idle" && isItemVisible(item),
+      )
+      .slice(0, LIST_BATCH_SIZE);
+
+    targets.forEach((item) => queueItem(item));
+    if (!targets.length) updateBatchButton();
+    return targets.length;
+  }
 
   async function processListQueue() {
     if (listQueueRunning) return;
@@ -430,31 +504,120 @@
     try {
       while (listQueue.length) {
         const job = listQueue.shift();
+        job.statusEl.dataset.state = "checking";
+        if (job.statusEl.isConnected) {
+          setStatus(job.statusEl, "checking");
+        }
         const result = await checkListItem(job);
-        if (job.panId) {
+        if (
+          job.panId &&
+          (result.state === "valid" || result.state === "invalid")
+        ) {
           listCache[job.panId] = { ...result, at: Date.now() };
           saveStatusCache(listCache);
         }
+        updateBatchButton();
       }
     } finally {
       listQueueRunning = false;
+      updateBatchButton();
     }
   }
 
-  // 只给当前可见（当前选中的网盘标签）且可检测的链接加状态标记
+  function ensureBatchBar() {
+    if (listBatchBtn && listBatchBtn.isConnected) return listBatchBtn;
+
+    const panList = document.querySelector(".pan-links");
+    if (!panList) return null;
+
+    const bar = document.createElement("div");
+    bar.id = LIST_BATCH_BAR_ID;
+    bar.style.cssText =
+      "margin:8px 0;display:flex;align-items:center;gap:8px;font-size:13px;";
+
+    const label = document.createElement("span");
+    label.textContent = "网盘链接检测：";
+    label.style.cssText = "color:#666;";
+
+    const btn = document.createElement("button");
+    btn.id = LIST_BATCH_BTN_ID;
+    btn.type = "button";
+    btn.style.cssText = [
+      "padding:2px 12px",
+      "border:0",
+      "border-radius:2em",
+      "background:rgb(66,185,131)",
+      "color:#fff",
+      "font-size:12px",
+      "font-weight:600",
+      "line-height:1.8",
+      "cursor:pointer",
+    ].join(";");
+    btn.addEventListener("click", () => enqueueNextBatch());
+
+    bar.appendChild(label);
+    bar.appendChild(btn);
+    panList.parentElement.insertBefore(bar, panList);
+    listBatchBtn = btn;
+    updateBatchButton();
+    return btn;
+  }
+
+  function buildItemTools() {
+    const tools = document.createElement("span");
+    tools.className = LIST_TOOLS_CLASS;
+    tools.style.cssText =
+      "display:inline-flex;align-items:center;gap:6px;margin-left:8px;vertical-align:middle;";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "🔍 检测";
+    btn.title = "点击检测这一条链接（已检测则重新检测）";
+    btn.style.cssText = [
+      "padding:0 0.6em",
+      "border:1px solid rgba(66,185,131,.7)",
+      "border-radius:2em",
+      "background:#fff",
+      "color:#2b8a5f",
+      "font-size:12px",
+      "font-weight:600",
+      "line-height:1.8",
+      "cursor:pointer",
+    ].join(";");
+
+    const status = document.createElement("span");
+    status.className = LIST_STATUS_CLASS;
+    status.dataset.state = "idle";
+    status.style.cssText = [
+      "display:inline-block",
+      "padding:0 0.6em",
+      "border-radius:2em",
+      "font-size:12px",
+      "font-weight:600",
+      "line-height:1.8",
+      "white-space:nowrap",
+    ].join(";");
+    setStatus(status, "idle");
+
+    tools.appendChild(btn);
+    tools.appendChild(status);
+    return { tools, btn, status };
+  }
+
+  // 给当前可见（当前选中的网盘标签）且可检测的链接加「检测按钮 + 状态」；
+  // 默认只检测前 5 条，其余等待「检测更多」或手动点击
   function scanMoviesPanList() {
     const anchors = [
       ...document.querySelectorAll(".pan-links li a[data-link]"),
     ];
-    let queued = 0;
+    let added = 0;
+    const freshItems = [];
 
     for (const a of anchors) {
       const li = a.closest("li") || a.parentElement;
-      // 隐藏标签页里的条目先不请求，切过去时再检测
       if (!li || li.offsetParent === null) continue;
-      if (li.querySelector(`.${LIST_STATUS_CLASS}`)) continue;
+      if (li.querySelector(`.${LIST_TOOLS_CLASS}`)) continue;
 
-      // 只处理有对应检测器的网盘，其他网盘先不请求
       let provider;
       try {
         provider = new URL(`https://${a.dataset.link}/`);
@@ -463,8 +626,8 @@
       }
       if (!CHECKERS.some((c) => c.test(provider))) continue;
 
-      const statusEl = buildListStatus();
-      a.insertAdjacentElement("afterend", statusEl);
+      const { tools, btn, status } = buildItemTools();
+      a.insertAdjacentElement("afterend", tools);
 
       let href;
       let panId = "";
@@ -473,30 +636,44 @@
         href = u.href;
         panId = u.searchParams.get("redirect_to") || "";
       } catch (e) {
-        setStatus(statusEl, "unknown", "链接格式错误");
+        status.dataset.state = "unknown";
+        setStatus(status, "unknown", "链接格式错误");
         continue;
       }
+
+      const item = { statusEl: status, checkBtn: btn, href, panId };
+      btn.addEventListener("click", () =>
+        queueItem(item, { priority: true, force: true }),
+      );
+      listItems.push(item);
+      added++;
 
       const cached = panId && listCache[panId];
       if (cached && Date.now() - cached.at < LIST_CACHE_TTL) {
-        setStatus(statusEl, cached.state, cached.message);
-        continue;
+        status.dataset.state = cached.state;
+        setStatus(status, cached.state, cached.message);
+      } else {
+        freshItems.push(item);
       }
-
-      listQueue.push({ statusEl, href, panId });
-      queued++;
     }
 
-    if (queued) {
-      log(`资源列表：新增 ${queued} 个链接待检测`);
-      processListQueue();
+    ensureBatchBar();
+    updateBatchButton();
+
+    if (added) log(`资源列表：新增 ${added} 个可检测链接`);
+
+    // 首次出现可检测链接时自动检测前 5 条（有缓存的直接显示，不占名额）
+    if (!autoBatchStarted && freshItems.length) {
+      autoBatchStarted = true;
+      log(`资源列表：自动检测前 ${LIST_BATCH_SIZE} 条`);
+      enqueueNextBatch();
     }
   }
 
   function initMoviesPanList() {
     scanMoviesPanList();
 
-    // 切换网盘标签后，检测新显示出来的链接
+    // 切换网盘标签后，给新显示出来的链接加上检测控件
     document.addEventListener("click", (e) => {
       const tab = e.target && e.target.closest && e.target.closest(".nav-link");
       if (!tab) return;
@@ -548,7 +725,7 @@
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.3.0";
+  const FALLBACK_VERSION = "1.5.1";
 
   function localVersion() {
     try {
