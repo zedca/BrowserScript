@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         SeedHub Pan Link
-// @version      1.1.1
+// @version      1.2.0
 // @description  把转存页二维码里的网盘链接解析成可直接点击的按钮（支持多站点扩展）
 // @author       You
 // @match        *://www.seedhub.cc/link_start/*
@@ -12,6 +12,7 @@
 // @connect      github.com
 // @connect      cdn.jsdelivr.net
 // @connect      purge.jsdelivr.net
+// @connect      drive-pc.quark.cn
 // @run-at       document-idle
 // @noframes
 // @namespace    https://github.com/zedca/BrowserScript/
@@ -42,6 +43,8 @@
   const LOG = "[SeedHub Pan Link]";
 
   const BTN_ID = "seedhub-pan-link-btn";
+
+  const STATUS_ID = "seedhub-pan-link-status";
 
   const DEFAULT_LABEL = "🔗 直接打开网盘链接";
 
@@ -133,6 +136,150 @@
     return a;
   }
 
+  /************************************************
+   * 链接状态检测
+   ************************************************/
+
+  // 不同网盘的检测方式；以后支持新网盘时往这里加一项即可
+  const CHECKERS = [
+    {
+      id: "quark",
+      test: (url) => /(^|\.)pan\.quark\.cn$/i.test(url.hostname),
+      check: checkQuarkLink,
+    },
+  ];
+
+  function parseJson(text) {
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 夸克网盘：POST sharepage/token，code === 0 才是有效分享
+  function checkQuarkLink(url) {
+    const m = /\/s\/([A-Za-z0-9]+)/.exec(url.pathname);
+    if (!m) return Promise.resolve({ state: "unknown", message: "无法解析分享 ID" });
+
+    const pwdId = m[1];
+    const passcode =
+      url.searchParams.get("pwd") || url.searchParams.get("passcode") || "";
+
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest !== "function") {
+        resolve({ state: "unknown", message: "缺少 GM_xmlhttpRequest，无法检测" });
+        return;
+      }
+
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc&uc_param_str=",
+        headers: { "Content-Type": "application/json" },
+        data: JSON.stringify({ pwd_id: pwdId, passcode }),
+        timeout: 10000,
+        onload: (res) => {
+          const json = parseJson(res.responseText);
+          if (!json) {
+            resolve({ state: "unknown", message: `响应异常（HTTP ${res.status}）` });
+            return;
+          }
+
+          if (res.status >= 200 && res.status < 300 && json.code === 0) {
+            const data = json.data || {};
+            if (data.expired_at && data.expired_at < Date.now()) {
+              resolve({ state: "invalid", message: "分享已过期" });
+              return;
+            }
+            resolve({
+              state: "valid",
+              message: data.title ? `分享有效：${data.title}` : "分享有效",
+            });
+            return;
+          }
+
+          const msg = String(json.message || "");
+          if (
+            [41004, 41006, 41008, 41011, 41012].includes(json.code) ||
+            /不存在|失效|取消|过期|删除|违规|封禁/.test(msg)
+          ) {
+            resolve({ state: "invalid", message: msg || "分享已失效" });
+            return;
+          }
+
+          if (/提取码|密码/.test(msg)) {
+            resolve({ state: "unknown", message: "需要提取码" });
+            return;
+          }
+
+          resolve({ state: "unknown", message: msg || `HTTP ${res.status}` });
+        },
+        onerror: () => resolve({ state: "unknown", message: "网络错误" }),
+        ontimeout: () => resolve({ state: "unknown", message: "检测超时" }),
+      });
+    });
+  }
+
+  const STATUS_TEXT = {
+    checking: { text: "⏳ 检测中…", color: "#666", bg: "rgba(0,0,0,.08)" },
+    valid: { text: "✅ 链接有效", color: "#1a7f37", bg: "rgba(26,127,55,.12)" },
+    invalid: { text: "❌ 链接已失效", color: "#c62828", bg: "rgba(198,40,40,.12)" },
+    unknown: { text: "⚠️ 无法验证", color: "#8a6d00", bg: "rgba(138,109,0,.12)" },
+  };
+
+  function buildStatus() {
+    const span = document.createElement("span");
+    span.id = STATUS_ID;
+    span.style.cssText = [
+      "display:inline-block",
+      "margin-right:14px",
+      "padding:0.2em 0.8em",
+      "border-radius:2em",
+      "font-size:13px",
+      "font-weight:600",
+      "line-height:1.7",
+      "vertical-align:baseline",
+      "white-space:nowrap",
+    ].join(";");
+    setStatus(span, "checking");
+    return span;
+  }
+
+  function setStatus(el, state, message) {
+    const conf = STATUS_TEXT[state] || STATUS_TEXT.unknown;
+    el.textContent = conf.text;
+    el.style.color = conf.color;
+    el.style.background = conf.bg;
+    if (message) el.title = message;
+  }
+
+  async function verifyLink(url, statusEl) {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (e) {
+      setStatus(statusEl, "unknown", "链接格式错误");
+      return;
+    }
+
+    const checker = CHECKERS.find((c) => c.test(parsed));
+    if (!checker) {
+      setStatus(statusEl, "unknown", "暂不支持检测该网盘");
+      return;
+    }
+
+    let result;
+    try {
+      result = await checker.check(parsed);
+    } catch (e) {
+      log("链接检测失败:", e);
+      result = { state: "unknown", message: "检测出错" };
+    }
+
+    if (statusEl.isConnected) setStatus(statusEl, result.state, result.message);
+    log("链接检测结果:", checker.id, result);
+  }
+
   function insertButton(site) {
     if (document.getElementById(BTN_ID)) return true;
 
@@ -147,7 +294,11 @@
     const anchor = site.anchor(document);
     if (!anchor) return false;
 
-    anchor.insertAdjacentElement("afterend", buildButton(url, site.label));
+    const btn = buildButton(url, site.label);
+    const status = buildStatus();
+    anchor.insertAdjacentElement("afterend", btn);
+    btn.insertAdjacentElement("afterend", status);
+    verifyLink(url, status);
     log(`已插入链接按钮（${site.id}）:`, url);
     return true;
   }
@@ -173,7 +324,7 @@
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.1.1";
+  const FALLBACK_VERSION = "1.2.0";
 
   function localVersion() {
     try {
