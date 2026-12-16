@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         SeedHub Pan Link
-// @version      1.2.0
+// @version      1.3.0
 // @description  把转存页二维码里的网盘链接解析成可直接点击的按钮（支持多站点扩展）
 // @author       You
 // @match        *://www.seedhub.cc/link_start/*
 // @match        *://seedhub.cc/link_start/*
+// @match        *://www.seedhub.cc/movies/*
+// @match        *://seedhub.cc/movies/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
@@ -35,6 +37,7 @@
  *   link(doc)     从页面解析网盘链接（必填）
  *   label         按钮文字，默认「🔗 直接打开网盘链接」
  *   watch         需要延迟轮询时，等待的元素选择器，默认同 anchor
+ *   run()         自定义初始化（如资源列表页批量检测）；设置后不走单独的按钮逻辑
  */
 
 (function () {
@@ -45,6 +48,8 @@
   const BTN_ID = "seedhub-pan-link-btn";
 
   const STATUS_ID = "seedhub-pan-link-status";
+
+  const LIST_STATUS_CLASS = "seedhub-pan-list-status";
 
   const DEFAULT_LABEL = "🔗 直接打开网盘链接";
 
@@ -60,13 +65,16 @@
    * 站点配置
    ************************************************/
 
+  function isSeedhub(url) {
+    return /(^|\.)seedhub\.cc$/i.test(url.hostname);
+  }
+
   const SITES = [
     {
       id: "seedhub",
       name: "SeedHub 转存页",
       test: (url) =>
-        /(^|\.)seedhub\.cc$/i.test(url.hostname) &&
-        url.pathname.startsWith("/link_start"),
+        isSeedhub(url) && url.pathname.startsWith("/link_start"),
       anchor: (doc) =>
         doc.querySelector(".mobile-pan") || doc.querySelector(".direct-pan"),
       link: (doc) => {
@@ -82,6 +90,13 @@
         }
         return "";
       },
+    },
+    {
+      id: "seedhub-movies",
+      name: "SeedHub 资源页",
+      test: (url) => isSeedhub(url) && url.pathname.startsWith("/movies/"),
+      // 资源列表：给每个可检测的网盘链接加状态标记
+      run: initMoviesPanList,
     },
   ];
 
@@ -280,6 +295,215 @@
     log("链接检测结果:", checker.id, result);
   }
 
+  /************************************************
+   * 资源列表页（movies）批量检测
+   ************************************************/
+
+  const LIST_CACHE_KEY = "seedhub_pan_status_cache_v1";
+
+  const LIST_CACHE_TTL = 30 * 60 * 1000;
+
+  // SeedHub 对 link_start 请求有限流（约 10 次/10 秒），串行并留足间隔，
+  // 遇到 429 时整体冷却一段时间再重试
+  const LIST_REQUEST_GAP = 1500;
+
+  const LIST_RATE_LIMIT_COOLDOWN = 12000;
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  let lastPanRequestAt = 0;
+
+  let panRateLimitUntil = 0;
+
+  async function throttlePanRequest() {
+    const readyAt = Math.max(
+      lastPanRequestAt + LIST_REQUEST_GAP,
+      panRateLimitUntil,
+    );
+    const wait = readyAt - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastPanRequestAt = Date.now();
+  }
+
+  function loadStatusCache() {
+    try {
+      const raw = localStorage.getItem(LIST_CACHE_KEY);
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === "object" ? obj : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveStatusCache(cache) {
+    try {
+      const now = Date.now();
+      const keys = Object.keys(cache);
+      // 清理过期项，避免缓存无限增长
+      for (const k of keys) {
+        if (!cache[k] || now - cache[k].at > LIST_CACHE_TTL) delete cache[k];
+      }
+      localStorage.setItem(LIST_CACHE_KEY, JSON.stringify(cache));
+    } catch (e) {
+      log("保存检测缓存失败:", e);
+    }
+  }
+
+  function buildListStatus() {
+    const span = document.createElement("span");
+    span.className = LIST_STATUS_CLASS;
+    span.style.cssText = [
+      "display:inline-block",
+      "margin-left:8px",
+      "padding:0 0.6em",
+      "border-radius:2em",
+      "font-size:12px",
+      "font-weight:600",
+      "line-height:1.8",
+      "vertical-align:middle",
+      "white-space:nowrap",
+    ].join(";");
+    setStatus(span, "checking");
+    return span;
+  }
+
+  // 请求 link_start 页面，解析出真正的网盘链接（panLink）
+  async function resolvePanUrl(href, attempt = 0) {
+    await throttlePanRequest();
+    const res = await fetch(href, {
+      credentials: "include",
+      cache: "no-store",
+    });
+
+    if (res.status === 429) {
+      panRateLimitUntil = Date.now() + LIST_RATE_LIMIT_COOLDOWN * (attempt + 1);
+      if (attempt < 3) {
+        log("请求过于频繁，冷却后重试:", href);
+        return resolvePanUrl(href, attempt + 1);
+      }
+      throw new Error("请求过于频繁（HTTP 429）");
+    }
+
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const html = await res.text();
+    const m =
+      /var\s+panLink\s*=\s*"([^"]+)"/.exec(html) ||
+      /var\s+panLink\s*=\s*'([^']+)'/.exec(html);
+    if (!m) throw new Error("未找到 panLink");
+
+    return m[1].replace(/&amp;/g, "&");
+  }
+
+  async function checkListItem(job) {
+    let result;
+    try {
+      const panUrl = await resolvePanUrl(job.href);
+      const parsed = new URL(panUrl);
+      const checker = CHECKERS.find((c) => c.test(parsed));
+      if (!checker) {
+        result = { state: "unknown", message: "暂不支持检测该网盘" };
+      } else {
+        result = await checker.check(parsed);
+      }
+    } catch (e) {
+      log("列表链接检测失败:", job.panId, e);
+      result = { state: "unknown", message: `解析链接失败：${e.message}` };
+    }
+    if (job.statusEl.isConnected) {
+      setStatus(job.statusEl, result.state, result.message);
+    }
+    return result;
+  }
+
+  const listCache = loadStatusCache();
+
+  const listQueue = [];
+
+  let listQueueRunning = false;
+
+  async function processListQueue() {
+    if (listQueueRunning) return;
+    listQueueRunning = true;
+    try {
+      while (listQueue.length) {
+        const job = listQueue.shift();
+        const result = await checkListItem(job);
+        if (job.panId) {
+          listCache[job.panId] = { ...result, at: Date.now() };
+          saveStatusCache(listCache);
+        }
+      }
+    } finally {
+      listQueueRunning = false;
+    }
+  }
+
+  // 只给当前可见（当前选中的网盘标签）且可检测的链接加状态标记
+  function scanMoviesPanList() {
+    const anchors = [
+      ...document.querySelectorAll(".pan-links li a[data-link]"),
+    ];
+    let queued = 0;
+
+    for (const a of anchors) {
+      const li = a.closest("li") || a.parentElement;
+      // 隐藏标签页里的条目先不请求，切过去时再检测
+      if (!li || li.offsetParent === null) continue;
+      if (li.querySelector(`.${LIST_STATUS_CLASS}`)) continue;
+
+      // 只处理有对应检测器的网盘，其他网盘先不请求
+      let provider;
+      try {
+        provider = new URL(`https://${a.dataset.link}/`);
+      } catch (e) {
+        continue;
+      }
+      if (!CHECKERS.some((c) => c.test(provider))) continue;
+
+      const statusEl = buildListStatus();
+      a.insertAdjacentElement("afterend", statusEl);
+
+      let href;
+      let panId = "";
+      try {
+        const u = new URL(a.href, location.href);
+        href = u.href;
+        panId = u.searchParams.get("redirect_to") || "";
+      } catch (e) {
+        setStatus(statusEl, "unknown", "链接格式错误");
+        continue;
+      }
+
+      const cached = panId && listCache[panId];
+      if (cached && Date.now() - cached.at < LIST_CACHE_TTL) {
+        setStatus(statusEl, cached.state, cached.message);
+        continue;
+      }
+
+      listQueue.push({ statusEl, href, panId });
+      queued++;
+    }
+
+    if (queued) {
+      log(`资源列表：新增 ${queued} 个链接待检测`);
+      processListQueue();
+    }
+  }
+
+  function initMoviesPanList() {
+    scanMoviesPanList();
+
+    // 切换网盘标签后，检测新显示出来的链接
+    document.addEventListener("click", (e) => {
+      const tab = e.target && e.target.closest && e.target.closest(".nav-link");
+      if (!tab) return;
+      setTimeout(scanMoviesPanList, 100);
+    });
+  }
+
   function insertButton(site) {
     if (document.getElementById(BTN_ID)) return true;
 
@@ -324,7 +548,7 @@
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.2.0";
+  const FALLBACK_VERSION = "1.3.0";
 
   function localVersion() {
     try {
@@ -502,6 +726,11 @@
     registerMenu(site);
 
     if (!site) return;
+
+    if (typeof site.run === "function") {
+      site.run();
+      return;
+    }
 
     if (insertButton(site)) return;
 
