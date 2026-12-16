@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Web Image Manager
-// @version      1.0.5
+// @version      1.0.7
 // @description  稳定版图片/视频/SVG控制
 // @author       You
 // @match        *://*/*
@@ -16,8 +16,8 @@
 // @connect      cdn.jsdelivr.net
 // @connect      purge.jsdelivr.net
 // @namespace    https://github.com/zedca/BrowserScript/
-// @downloadURL  https://github.com/zedca/BrowserScript/raw/main/web-image-manager.user.js
-// @updateURL    https://github.com/zedca/BrowserScript/raw/main/web-image-manager.user.js
+// @downloadURL  https://github.com/zedca/BrowserScript/raw/main/web_image_manager.js
+// @updateURL    https://github.com/zedca/BrowserScript/raw/main/web_image_manager.js
 // ==/UserScript==
 
 (function () {
@@ -25,11 +25,9 @@
 
   /* ---------------- 配置 ---------------- */
 
-  const miniSize = 60;
-
   const defaultMode = "show";
 
-  const modes = ["hide", "mini", "show"];
+  const modes = ["hidden", "show"];
 
   const excludeSites = ["figma.com", "photopea.com"];
 
@@ -45,6 +43,7 @@
 
   let mode = GM_getValue(siteKey, defaultMode);
 
+
   let videoEnabled = GM_getValue(videoKey, true);
 
   let svgEnabled = GM_getValue(svgKey, true);
@@ -52,8 +51,7 @@
   /* ---------------- 图标 ---------------- */
 
   const icons = {
-    hide: "❌",
-    mini: "🔍",
+    hidden: "❌",
     show: "🖼️",
   };
 
@@ -83,23 +81,23 @@
          HIDE MODE
       ========================= */
 
-      html[img-toggle="hide"] img {
+      html[img-toggle="hidden"] img {
         display: none !important;
       }
 
-      html[img-toggle="hide"] picture {
+      html[img-toggle="hidden"] picture {
         display: none !important;
       }
 
-      html[img-toggle="hide"] source {
+      html[img-toggle="hidden"] source {
         display: none !important;
       }
 
       /* background-image */
 
-      html[img-toggle="hide"] [style*="background"],
-      html[img-toggle="hide"] [class*="bg"],
-      html[img-toggle="hide"] [class*="cover"] {
+      html[img-toggle="hidden"] [style*="background"],
+      html[img-toggle="hidden"] [class*="bg"],
+      html[img-toggle="hidden"] [class*="cover"] {
         background-image: none !important;
       }
 
@@ -123,36 +121,14 @@
 
       /* Video */
 
-      html[img-toggle="hide"][img-video="off"] video {
+      html[img-toggle="hidden"][img-video="off"] video {
         display: none !important;
       }
 
-      html[img-toggle="hide"][img-video="off"] iframe[src*="youtube"],
-      html[img-toggle="hide"][img-video="off"] iframe[src*="bilibili"],
-      html[img-toggle="hide"][img-video="off"] iframe[src*="vimeo"] {
+      html[img-toggle="hidden"][img-video="off"] iframe[src*="youtube"],
+      html[img-toggle="hidden"][img-video="off"] iframe[src*="bilibili"],
+      html[img-toggle="hidden"][img-video="off"] iframe[src*="vimeo"] {
         display: none !important;
-      }
-
-      /* =========================
-         MINI MODE
-      ========================= */
-
-      html[img-toggle="mini"] img,
-      html[img-toggle="mini"] video {
-        width: ${miniSize}px !important;
-        height: ${miniSize}px !important;
-        object-fit: cover !important;
-      }
-
-      html[img-toggle="mini"] svg {
-        max-width: ${miniSize}px !important;
-        max-height: ${miniSize}px !important;
-      }
-
-      html[img-toggle="mini"] iframe[src*="youtube"],
-      html[img-toggle="mini"] iframe[src*="bilibili"] {
-        width: ${miniSize}px !important;
-        height: ${miniSize}px !important;
       }
     `;
 
@@ -350,22 +326,22 @@
 
   // 和脚本头部的 @updateURL 保持一致
   const SCRIPT_PAGE =
-    "https://github.com/zedca/BrowserScript/raw/main/web-image-manager.user.js";
+    "https://github.com/zedca/BrowserScript/raw/main/web_image_manager.js";
 
   const JSDELIVR_SCRIPT =
-    "https://cdn.jsdelivr.net/gh/zedca/BrowserScript@main/web-image-manager.user.js";
+    "https://cdn.jsdelivr.net/gh/zedca/BrowserScript@main/web_image_manager.js";
   const PURGE_URL =
-    "https://purge.jsdelivr.net/gh/zedca/BrowserScript@main/web-image-manager.user.js";
+    "https://purge.jsdelivr.net/gh/zedca/BrowserScript@main/web_image_manager.js";
 
   // 取新版本用：GitHub raw 更新最及时，jsDelivr 当备用线路（分支内容会缓存一段时间）
   const SCRIPT_SOURCES = [
-    "https://raw.githubusercontent.com/zedca/BrowserScript/main/web-image-manager.user.js",
+    "https://raw.githubusercontent.com/zedca/BrowserScript/main/web_image_manager.js",
     SCRIPT_PAGE,
     JSDELIVR_SCRIPT,
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.0.5";
+  const FALLBACK_VERSION = "1.0.7";
 
   function localVersion() {
     try {
