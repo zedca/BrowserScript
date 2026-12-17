@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Web Image Manager
-// @version      1.0.9
+// @version      1.0.10
 // @description  稳定版图片/视频/SVG控制
 // @author       You
 // @match        *://*/*
@@ -41,7 +41,20 @@
   const videoKey = `video_${location.hostname}`;
   const svgKey = `svg_${location.hostname}`;
 
-  let mode = GM_getValue(siteKey, defaultMode);
+  // 旧版本可能存过 "hide" 之类的非法值，统一归一到当前合法模式
+  function normalizeMode(value) {
+    if (modes.includes(value)) return value;
+
+    if (value === "hide" || value === "hidden") return "hidden";
+
+    return defaultMode;
+  }
+
+  const storedMode = GM_getValue(siteKey, defaultMode);
+
+  let mode = normalizeMode(storedMode);
+
+  if (storedMode !== mode) GM_setValue(siteKey, mode);
 
 
   let videoEnabled = GM_getValue(videoKey, true);
@@ -327,7 +340,7 @@
     const btn = document.getElementById("__imgToggleBtn");
 
     if (btn) {
-      btn.innerText = icons[mode];
+      btn.innerText = icons[mode] || icons[defaultMode];
     }
   }
 
@@ -384,7 +397,7 @@
   ];
 
   // 油猴没给 GM_info 时用它兜底（记得和头部的 @version 一起改）
-  const FALLBACK_VERSION = "1.0.9";
+  const FALLBACK_VERSION = "1.0.10";
 
   function localVersion() {
     try {
